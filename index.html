@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>販賣機庫存管理</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 24px;
+  font-family: Arial, "Noto Sans TC", sans-serif;
+  background: #f3f5f9;
+  color: #202b3c;
+}
+.container { max-width: 850px; margin: auto; }
+header { margin-bottom: 24px; }
+h1 { margin-bottom: 8px; }
+.subtitle { color: #718096; }
+.status {
+  background: white;
+  padding: 16px;
+  border-radius: 14px;
+  margin-bottom: 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #aaa;
+  margin-right: 7px;
+}
+.products {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+.product {
+  background: white;
+  padding: 22px;
+  border-radius: 16px;
+  box-shadow: 0 3px 12px #18243a0b;
+}
+.product h2 { margin: 0 0 12px; font-size: 18px; }
+.stock { font-size: 38px; font-weight: bold; }
+.unit { color: #718096; font-size: 14px; }
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+button {
+  border: 0;
+  border-radius: 10px;
+  padding: 13px 18px;
+  font-size: 15px;
+  cursor: pointer;
+  background: #2563eb;
+  color: white;
+}
+button.secondary { background: #e2e8f0; color: #263449; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.note { color: #718096; font-size: 13px; margin-top: 18px; }
+@media (max-width: 520px) {
+  body { padding: 16px; }
+  .products { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .product { padding: 16px; }
+  .stock { font-size: 30px; }
+}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>販賣機庫存管理</h1>
+    <div class="subtitle">Arduino Mega × HC-05 Bluetooth</div>
+  </header>
+
+  <section class="status">
+    <div><span class="dot" id="dot"></span><span id="status">尚未連線</span></div>
+    <button id="connectBtn" onclick="connectBluetooth()">連接販賣機</button>
+  </section>
+
+  <section class="products">
+    <div class="product"><h2>商品 A</h2><div class="stock" id="A">--</div><div class="unit">剩餘數量</div></div>
+    <div class="product"><h2>商品 B</h2><div class="stock" id="B">--</div><div class="unit">剩餘數量</div></div>
+    <div class="product"><h2>商品 C</h2><div class="stock" id="C">--</div><div class="unit">剩餘數量</div></div>
+    <div class="product"><h2>商品 D</h2><div class="stock" id="D">--</div><div class="unit">剩餘數量</div></div>
+  </section>
+
+  <div class="actions">
+    <button onclick="resetStock()" id="resetBtn" disabled>全部庫存重設為 4</button>
+    <button class="secondary" onclick="disconnectBluetooth()">中斷連線</button>
+  </div>
+
+  <div class="note">庫存資料由 Arduino 傳送；重設按鈕會傳送 RESET 指令。</div>
+</div>
+
+<script>
+let port = null;
+let reader = null;
+let writer = null;
+let keepReading = false;
+
+function setStatus(message, connected) {
+  document.getElementById("status").textContent = message;
+  document.getElementById("dot").style.background = connected ? "#16a34a" : "#aaa";
+  document.getElementById("connectBtn").disabled = connected;
+  document.getElementById("resetBtn").disabled = !connected;
+}
+
+async function connectBluetooth() {
+  if (!("serial" in navigator)) {
+    alert("目前瀏覽器不支援 Web Serial，請使用最新版 Chrome 或 Edge，並透過 localhost 開啟網頁。");
+    return;
+  }
+
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 9600 });
+
+    writer = port.writable.getWriter();
+    setStatus("已連線，等待庫存資料...", true);
+    readData();
+  } catch (error) {
+    console.error(error);
+    setStatus("連線失敗：" + error.message, false);
+  }
+}
+
+async function readData() {
+  keepReading = true;
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (port && port.readable && keepReading) {
+      reader = port.readable.getReader();
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          let lines = buffer.split("\n");
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            try {
+              const data = JSON.parse(line.trim());
+              ["A", "B", "C", "D"].forEach(key => {
+                if (Number.isFinite(Number(data[key]))) {
+                  document.getElementById(key).textContent = data[key];
+                }
+              });
+            } catch (e) {
+              console.log("忽略非 JSON 資料：", line);
+            }
+          }
+        }
+      } finally {
+        reader.releaseLock();
+        reader = null;
+      }
+    }
+  } catch (error) {
+    console.error(error);
+    setStatus("讀取中斷", false);
+  }
+}
+
+async function resetStock() {
+  if (!writer) return;
+  try {
+    await writer.write(new TextEncoder().encode("RESET\n"));
+  } catch (error) {
+    alert("指令傳送失敗：" + error.message);
+  }
+}
+
+async function disconnectBluetooth() {
+  keepReading = false;
+  try {
+    if (reader) await reader.cancel();
+    if (writer) {
+      writer.releaseLock();
+      writer = null;
+    }
+    if (port) {
+      await port.close();
+      port = null;
+    }
+  } catch (error) {
+    console.error(error);
+  }
+  setStatus("尚未連線", false);
+}
+</script>
+</body>
+</html>
